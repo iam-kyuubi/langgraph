@@ -20,6 +20,7 @@ from langgraph.store.base import (
     PutOp,
     SearchOp,
 )
+from langgraph.store.memory import InMemoryStore
 from psycopg import AsyncConnection
 
 from langgraph.checkpoint.postgres import _ainternal
@@ -935,3 +936,48 @@ async def test_sync_methods_reject_invalid_namespace_labels(
 
     item = await store.aget(("foo", "bar"), "key")
     assert item is not None and item.value == {"original": True}
+
+
+_RANGE_FILTER_DOCS = [
+    {"v": -10},
+    {"v": -2},
+    {"v": 0},
+    {"v": 2.5},
+    {"v": 9},
+    {"v": 10},
+    {"v": 100},
+]
+
+_RANGE_FILTERS = [
+    {"v": {"$lt": -5}},
+    {"v": {"$lte": -2}},
+    {"v": {"$gt": 9}},
+    {"v": {"$gte": 2.5}},
+    {"v": {"$gt": -3, "$lt": 10}},
+    {"v": {"$lt": 0.5}},
+]
+
+
+@pytest.mark.parametrize("filter_", _RANGE_FILTERS)
+async def test_numeric_range_filters_match_in_memory_store(
+    store: AsyncPostgresStore, filter_: dict
+) -> None:
+    # gh-9810: range filters compared numbers as text, so -2 < -5 and 10 < 9.
+    ns = ("range_filters",)
+    mem = InMemoryStore()
+    for i, doc in enumerate(_RANGE_FILTER_DOCS):
+        await store.aput(ns, f"k{i}", doc)
+        mem.put(ns, f"k{i}", doc)
+    expected = sorted(item.key for item in mem.search(ns, filter=filter_, limit=20))
+    got = sorted(item.key for item in await store.asearch(ns, filter=filter_, limit=20))
+    assert got == expected
+
+
+async def test_numeric_range_filter_skips_missing_values(
+    store: AsyncPostgresStore,
+) -> None:
+    ns = ("range_filters_mixed",)
+    await store.aput(ns, "num", {"v": 3})
+    await store.aput(ns, "missing", {"other": 1})
+    got = [item.key for item in await store.asearch(ns, filter={"v": {"$lt": 5}})]
+    assert got == ["num"]

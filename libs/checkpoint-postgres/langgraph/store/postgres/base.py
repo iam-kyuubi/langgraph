@@ -234,6 +234,9 @@ class PostgresIndexConfig(IndexConfig, total=False):
     """
 
 
+_RANGE_OPERATORS = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
+
+
 class BasePostgresStore(Generic[C]):
     MIGRATIONS = MIGRATIONS
     VECTOR_MIGRATIONS = VECTOR_MIGRATIONS
@@ -651,14 +654,17 @@ class BasePostgresStore(Generic[C]):
         """Helper to generate filter conditions."""
         if op == "$eq":
             return "value->%s = %s::jsonb", [key, json.dumps(value)]
-        elif op == "$gt":
-            return "value->>%s > %s", [key, str(value)]
-        elif op == "$gte":
-            return "value->>%s >= %s", [key, str(value)]
-        elif op == "$lt":
-            return "value->>%s < %s", [key, str(value)]
-        elif op == "$lte":
-            return "value->>%s <= %s", [key, str(value)]
+        elif op in _RANGE_OPERATORS:
+            sql_op = _RANGE_OPERATORS[op]
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                # Compare numbers as numbers: as text, "-2" < "-5" and "10" < "9".
+                # Only numeric fields can match a numeric bound.
+                return (
+                    f"(jsonb_typeof(value->%s) = 'number'"
+                    f" AND (value->>%s)::numeric {sql_op} %s::numeric)",
+                    [key, key, str(value)],
+                )
+            return f"value->>%s {sql_op} %s", [key, str(value)]
         elif op == "$ne":
             return "value->%s != %s::jsonb", [key, json.dumps(value)]
         else:
